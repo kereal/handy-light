@@ -50,11 +50,21 @@ weights.cpp,weights.h}`, `src/transcribe-meta.{cpp,h}` and adds
 
 Author-verified against PyTorch: encoder max abs error 0.00057, cosine
 similarity 1.000000, character-identical output on 6 RU/EN clips; tested on
-CPU and Metal. **Not verified on Vulkan** — Zapformer's ops use standard ggml
-primitives (conv, softmax, matmul, layernorm, swiglu, rope) that ggml-vulkan
-implements, but a Windows Vulkan run has not been done yet. If a shader is
-missing, ggml-vulkan falls back to CPU per-op, so the model still works, just
-slower.
+CPU and Metal.
+
+**Verified in this fork on Windows x64** (portable build, `handy.exe
+-f sample.wav --model gigaam-v4-e2e-rnnt-Q8_0`):
+
+| device | backend | load | 4.5 s clip | text |
+|---|---|---|---|---|
+| CPU (`--device-index 1`) | CPU | 1.37 s | 0.61 s (7.4x RT) | «Важно различать глаголы и дополнения.» |
+| Vulkan (`--device-index 0`) | Vulkan0 | 23.7 s | 3.11 s (1.5x RT) | identical |
+
+Zapformer needs no new ggml-vulkan shader — the existing conv/matmul/softmax/
+norm/swiglu/rope set covers it. CPU stays the faster path on this machine
+(the integrated GPU loses to the CPU on these small batch shapes and pays a
+large model-upload cost), so leave the accelerator on Auto unless a discrete
+GPU is in play.
 
 ### Using the model
 
