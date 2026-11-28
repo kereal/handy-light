@@ -56,6 +56,35 @@ implements, but a Windows Vulkan run has not been done yet. If a shader is
 missing, ggml-vulkan falls back to CPU per-op, so the model still works, just
 slower.
 
+### Using the model
+
+GigaAM v4 is not in the upstream model catalog
+(`@handy-computer/models` 0.2.3), so it is loaded as a custom model: drop the
+GGUF into Handy's models directory and it appears in the model list.
+
+```bash
+# portable install: <exe dir>/Data/models
+curl -L -o /path/to/handy/Data/models/gigaam-v4-e2e-rnnt-Q8_0.gguf \
+  https://huggingface.co/70sh1/gigaam-v4-e2e-rnnt-gguf/resolve/main/gigaam-v4-e2e-rnnt-Q8_0.gguf
+
+# regular install: %APPDATA%\com.pais.handy\models
+```
+
+The GGUF header carries `general.architecture = gigaam` and
+`stt.gigaam.encoder.type = zapformer`, so Handy's GGUF prober recognises it
+(`gigaam` is in `KNOWN_ARCHES`) and lists ru/en with no streaming or
+translation support.
+
+Headless check (no GUI needed):
+
+```bash
+handy.exe --list-models
+handy.exe -f speech.wav --model gigaam-v4-e2e-rnnt-Q8_0
+```
+
+`--list-models` shows the custom model with a `✓` once it is on disk; the
+transcription run prints the text and the chosen backend.
+
 **Undo:** see "Dropping the vendor" below.
 
 ### Windows clang-cl/MSVC fixes
