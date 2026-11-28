@@ -1,6 +1,6 @@
 [package]
 name = "handy"
-version = "0.10.2"
+version = "0.10.2+kereal.1"
 description = "Handy"
 authors = ["cjpais"]
 edition = "2021"
@@ -68,7 +68,6 @@ rubato = "5"
 handy-recorder = "0.1.1"
 reqwest = { version = "0.12", features = ["json", "stream", "gzip", "brotli", "deflate"] }
 futures-util = "0.3"
-tokio-tungstenite = "0.24"
 rustfft = "6.4.0"
 strsim = "0.11.0"
 natural = "0.5.0"
@@ -125,19 +124,13 @@ windows = { version = "0.61.3", features = [
   "Win32_System_Variant",
   "Win32_Foundation",
   "Win32_Graphics_Gdi",
-  "Win32_UI_HiDpi",
   "Win32_UI_WindowsAndMessaging",
 ] }
 winreg = "0.55"
 
-# Whisper backend per Windows arch. x86_64 keeps the dynamic-backends posture
-# (loadable per-ISA CPU modules). kereal mod: the "vulkan" GPU feature was
-# disabled for months because the ggml-vulkan shader generator emits a
-# mul_mm.comp.cpp of ~216 MB / 4.2M lines that cannot be compiled within ~6 GB
-# of RAM (typical WSL small-machine limit) — the clang frontend alone exceeds
-# it. The machine now has 15 GB, so the GPU backend is re-enabled. The build
-# needs the cached SDK (see BUILD.md: VULKAN_INCLUDE_DIR / vulkan-1.lib /
-# system glslc) and a jobs cap for the same peak-memory reasons as below.
+# Whisper backend per Windows arch. x86_64 ships the Vulkan GPU backend and
+# keeps the dynamic-backends posture (loadable per-ISA CPU modules + Vulkan),
+# where runtime ISA scoring (GGML_CPU_ALL_VARIANTS) earns the extra shipped DLLs.
 #
 # Windows-on-ARM is CPU-only: its Adreno Vulkan drivers are immature, and
 # ggml-vulkan's shader generator (vulkan-shaders-gen) does not build under the
@@ -215,15 +208,20 @@ transcribe-cpp = { version = "0.4.2", default-features = false, features = [
 [patch.crates-io]
 tao = { git = "https://github.com/cjpais/tao", rev = "c3bee28c1d446d95f08c95c3b6f8d4bde052b876" }
 tao-macros = { git = "https://github.com/cjpais/tao", rev = "c3bee28c1d446d95f08c95c3b6f8d4bde052b876" }
-# kereal mod: transcribe-cpp-sys (0.2.2, 0.3.1) from crates.io fails to compile
-# ggml-cpu-alderlake on clang-cl under MSVC: __AVXVNNI__ is defined but the
-# `-mavxvnni` arch flag is not, so clang-cl rejects always_inline
-# _mm256_dpbusd_avx_epi32 in sgemm.cpp. Vendor with the AVX-VNNI compile-flag
-# fix applied (see vendor/transcribe-cpp-sys/ggml/src/ggml-cpu/CMakeLists.txt).
-# The vendored tree also links advapi32 for the Windows-registry CPU-brand
-# probe (see vendor/transcribe-cpp-sys/ggml/src/CMakeLists.txt); upstream's
-# 0.3.1 only fixed the static-consumer path in transcribe-install.cmake.
-transcribe-cpp-sys = { path = "../vendor/transcribe-cpp-sys", version = "=0.3.1" }
+# kereal mod: transcribe-cpp-sys is vendored because two changes are not
+# upstream yet:
+#   1. GigaAM v4 (Zapformer encoder) — ported from 70sh1/transcribe.cpp
+#      commit 4d860cd81b0b4cf89973d14e6a42d8891ca47f81 (see
+#      handy-computer/transcribe.cpp#279). Upstream 0.4.2 only knows the
+#      GigaAM v3 Conformer encoder.
+#   2. Windows clang-cl build fixes — `-mavxvnni` for the MSVC branch of
+#      ggml-cpu (clang-cl defines __AVXVNNI__ but then rejects
+#      always_inline _mm256_dpbusd_avx_epi32 without the arch flag) and
+#      advapi32 for the Windows-registry CPU-brand probe in the
+#      dynamic-backends path (upstream only fixes the static-consumer path).
+#      See vendor/transcribe-cpp-sys/ggml/src/ggml-cpu/CMakeLists.txt and
+#      vendor/transcribe-cpp-sys/ggml/src/CMakeLists.txt.
+transcribe-cpp-sys = { path = "../vendor/transcribe-cpp-sys", version = "=0.4.2" }
 
 [dev-dependencies]
 tempfile = "3"

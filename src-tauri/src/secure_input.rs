@@ -20,9 +20,7 @@
 
 use serde::Serialize;
 use specta::Type;
-#[cfg(target_os = "macos")]
-use tauri::Emitter;
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, Manager};
 
 #[derive(Debug, Clone, Serialize, Type)]
 pub struct SecureInputStatus {

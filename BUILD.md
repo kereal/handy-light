@@ -101,6 +101,73 @@ bun run tauri build
 
 This compiles a release binary and generates platform-specific bundles (deb, rpm, AppImage on Linux; dmg on macOS; msi on Windows).
 
+## Windows x86_64 cross-build from WSL (this dev machine)
+
+Handy's Windows binary is cross-compiled from this WSL environment with
+`cargo xwin` (no MSVC needed — clang-cl + the xwin SDK do the job).
+
+**Prerequisites (already set up on this machine):**
+
+- `cargo-xwin` installed; the xwin SDK is cached under `~/.cache/cargo-xwin`.
+- `llvm-rc` on `PATH`, symlinked as
+  `~/.local/bin/llvm-rc -> /usr/lib/llvm-19/bin/llvm-rc` (compiles the exe's
+  icon/version resources; without it the build fails with `program not found`).
+- Vulkan SDK headers cached under `~/.cache/vulkansdk-win` (headers +
+  `lib-x64/vulkan-1.lib`), used for the `vulkan` feature that upstream enables
+  for Windows x86_64.
+- System `glslc` (SPIR-V compiler) and CMake's SPIR-V headers — the
+  `vulkan-shaders-gen` helper builds with the host (Linux) compiler, so no
+  Windows-side `glslc` and no Wine are needed.
+
+**Build (production binary with the frontend embedded):**
+
+```bash
+cd src-tauri
+CARGO_BUILD_JOBS=2 NUM_JOBS=2 \
+  PATH="$HOME/.local/bin:$PATH" \
+  TRANSCRIBE_CMAKE_ARGS="-DVulkan_INCLUDE_DIR=$HOME/.cache/vulkansdk-win/include -DVulkan_LIBRARY=$HOME/.cache/vulkansdk-win/lib-x64/vulkan-1.lib -DVulkan_GLSLC_EXECUTABLE=/usr/bin/glslc" \
+  cargo xwin build --release \
+    --target x86_64-pc-windows-msvc \
+    --features tauri/custom-protocol
+```
+
+- `--features tauri/custom-protocol` is **mandatory**: without it Tauri
+  compiles in dev mode and the WebView tries to load `http://localhost:1420`
+  (the Vite dev server) instead of the embedded `dist/` assets — the app
+  opens but shows "can't load this page" and does nothing.
+- `CARGO_BUILD_JOBS=2 NUM_JOBS=2` caps the build's memory. The Vulkan shader
+  generator emits a ~216 MB `mul_mm.comp.cpp` (4.2M lines) that the clang
+  frontend cannot compile within ~6 GB of RAM; the machine has 15 GB, so the
+  Vulkan build fits — but keep the jobs caps anyway.
+- The vendored `transcribe-cpp-sys` carries two Windows build fixes (see the
+  `[patch.crates-io]` comment in `src-tauri/Cargo.toml`): `-mavxvnni` for the
+  clang-cl/MSVC branch of `ggml-cpu`, and `advapi32` for the dynamic-backends
+  CPU-brand probe.
+
+Output: `src-tauri/target/x86_64-pc-windows-msvc/release/handy.exe` with the
+`ggml*.dll` / `transcribe.dll` runtime libraries next to it.
+
+**Portable tarball:** `scripts/build-windows-portable.sh` collects the exe and
+the runtime DLLs (keeping only the x64 + haswell CPU ISA variants) into
+`/tmp/handy-kereal-<version>.tar.gz`.
+
+**Installing to the Windows machine** (Windows disk is mounted at `/mnt/c`):
+
+1. Quit Handy completely first (tray icon → Quit). The exe is locked while
+   the app runs and `cp` fails with "Permission denied".
+2. Copy the binary and runtime libraries:
+
+```bash
+DEST=/mnt/c/Users/MAX/AppData/Local/Handy
+SRC=src-tauri/target/x86_64-pc-windows-msvc/release
+cp "$SRC/handy.exe" "$DEST/"
+for f in "$SRC"/ggml*.dll "$SRC/transcribe.dll"; do cp "$f" "$DEST/"; done
+```
+
+**Note for agent sessions:** long builds launched in the background get killed
+when the launching shell exits — use `setsid nohup ... > log 2>&1 </dev/null &`
+and monitor the log file. Foreground runs with `timeout` also work.
+
 ## Linux Install (from source)
 
 The raw binary (`src-tauri/target/release/handy`) cannot run standalone — it needs Tauri resource files (tray icons, sounds, VAD model) to be co-located at the expected path.
@@ -128,72 +195,6 @@ sudo cp -a src-tauri/transcribe-libs/. /usr/lib/Handy/
 ```
 
 Resources only need re-copying if they change upstream (new icons, sounds, models, etc.).
-
-## Windows x86_64 cross-build from WSL (this dev machine)
-
-Handy's Windows binary is cross-compiled from this WSL environment with
-`cargo xwin` (no MSVC needed — clang-cl + the xwin SDK do the job). The
-machine has ~5 GB of RAM, which shapes every flag below.
-
-**Prerequisites (already set up on this machine):**
-
-- `cargo-xwin` installed; the xwin SDK is cached under `~/.cache/cargo-xwin`.
-- `llvm-rc` on `PATH`, symlinked as
-  `~/.local/bin/llvm-rc -> /usr/lib/llvm-19/bin/llvm-rc` (compiles the exe's
-  icon/version resources; without it the build fails with `program not found`).
-- Vulkan SDK headers cached under `~/.cache/vulkansdk-win` (only needed if the
-  `vulkan` feature is re-enabled).
-
-**Build (production binary with the frontend embedded):**
-
-```bash
-cd src-tauri
-CARGO_BUILD_JOBS=2 NUM_JOBS=2 \
-  PATH="$HOME/.local/bin:$PATH" \
-  cargo xwin build --release \
-    --target x86_64-pc-windows-msvc \
-    --features tauri/custom-protocol
-```
-
-- `--features tauri/custom-protocol` is **mandatory**: without it Tauri
-  compiles in dev mode and the WebView tries to load `http://localhost:1420`
-  (the Vite dev server) instead of the embedded `dist/` assets — the app
-  opens but shows "can't load this page" and does nothing.
-- `CARGO_BUILD_JOBS=2 NUM_JOBS=2` caps the build's memory (~3 GB peak for the
-  CPU-only build).
-- **Vulkan GPU backend (kereal mod, re-enabled 2026-10):** the machine grew to
-  15 GB of RAM, so the x86_64 Windows build now ships `"vulkan"` (see
-  `Cargo.toml`). The shader generator still emits the ~216 MB
-  `mul_mm.comp.cpp`, so keep the jobs caps — the full vulkan build peaked
-  well under the new budget and took ~26 min. The cached Windows SDK is wired
-  in with:
-  `TRANSCRIBE_CMAKE_ARGS="-DVulkan_INCLUDE_DIR=$HOME/.cache/vulkansdk-win/include -DVulkan_LIBRARY=$HOME/.cache/vulkansdk-win/lib-x64/vulkan-1.lib -DVulkan_GLSLC_EXECUTABLE=/usr/bin/glslc"`.
-  `vulkan-shaders-gen` builds with the host (Linux) compiler, and SPIR-V is
-  compiled by the system `glslc` — no Windows glslc or Wine needed. Drop the
-  `"vulkan"` feature again only if RAM drops back under ~6 GB.
-
-Output: `src-tauri/target/x86_64-pc-windows-msvc/release/handy.exe` with the
-`ggml*.dll` / `transcribe.dll` runtime libraries next to it.
-
-**Installing to the Windows machine** (Windows disk is mounted at `/mnt/c`):
-
-1. Quit Handy completely first (tray icon → Quit). The exe is locked while
-   the app runs and `cp` fails with "Permission denied".
-2. Copy the binary and runtime libraries:
-
-```bash
-DEST=/mnt/c/Users/MAX/AppData/Local/Handy
-SRC=src-tauri/target/x86_64-pc-windows-msvc/release
-cp "$SRC/handy.exe" "$DEST/"
-for f in "$SRC"/ggml*.dll "$SRC/transcribe.dll"; do cp "$f" "$DEST/"; done
-```
-
-Leave the pre-existing `onnxruntime.dll`, MSVC runtimes, and `uninstall.exe`
-in place — they are version-compatible and not produced by this build.
-
-**Note for agent sessions:** long builds launched in the background get killed
-when the launching shell exits — use `setsid nohup ... > log 2>&1 </dev/null &
-` and monitor the log file. Foreground runs with `timeout` also work.
 
 ## Troubleshooting
 

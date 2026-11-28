@@ -204,11 +204,7 @@ where
 }
 
 fn should_use_streaming_overlay(style: OverlayStyle, is_streaming: bool) -> bool {
-    // Windows draws the overlay natively with no live-transcription streaming
-    // panel, so the streaming-overlay path (a WebView event) would be a no-op
-    // there. Route the transcribing/processing phases through the native
-    // overlay's state label instead (show_transcribing_/show_processing_...).
-    !cfg!(target_os = "windows") && style == OverlayStyle::Live && is_streaming
+    style == OverlayStyle::Live && is_streaming
 }
 
 /// What became of a transcription's post-processing.
@@ -522,65 +518,11 @@ impl ShortcutAction for TranscribeAction {
         let start_time = Instant::now();
         debug!("TranscribeAction::start called for binding: {}", binding_id);
 
+        // Load model in the background
         let tm = app.state::<Arc<TranscriptionManager>>();
         let rm = app.state::<Arc<AudioRecordingManager>>();
-        let backend = get_settings(app).transcription_backend;
 
-        // WebSocket-proxy backend: no local model, no VAD pre-load. We still
-        // open the microphone stream and feed frames, but the audio is sent
-        // to a remote server at finalize time.
-        if matches!(backend, TranscriptionBackend::WebSocketProxy) {
-            set_tray_state(app, TrayIconState::Recording);
-            let binding_id = binding_id.to_string();
-            let mut recording_error: Option<String> = None;
-            match rm.try_start_recording(&binding_id, VadPolicy::Disabled) {
-                Ok(readiness) => {
-                    let generation = readiness.generation();
-                    let app_clone = app.clone();
-                    let rm_clone = Arc::clone(&rm);
-                    std::thread::spawn(move || {
-                        if !readiness.wait() {
-                            return;
-                        }
-                        if rm_clone.is_recording_readiness_current(generation) {
-                            utils::emit_recording_ready(&app_clone);
-                            play_feedback_sound_blocking(&app_clone, SoundType::Start);
-                            rm_clone.apply_mute();
-                        }
-                    });
-                }
-                Err(e) => {
-                    recording_error = Some(e);
-                }
-            }
-            if recording_error.is_some() {
-                utils::hide_recording_overlay(app);
-                set_tray_state(app, TrayIconState::Idle);
-                if let Some(err) = recording_error {
-                    let error_type = if is_microphone_access_denied(&err) {
-                        "microphone_permission_denied"
-                    } else if is_no_input_device_error(&err) {
-                        "no_input_device"
-                    } else {
-                        "unknown"
-                    };
-                    let _ = app.emit(
-                        "recording-error",
-                        RecordingErrorEvent {
-                            error_type: error_type.to_string(),
-                            detail: Some(err),
-                        },
-                    );
-                }
-            }
-            debug!(
-                "TranscribeAction::start (ws-proxy) completed in {:?}",
-                start_time.elapsed()
-            );
-            return;
-        }
-
-        // Local backend: existing flow — kick off model load + VAD pre-load.
+        // Load ASR model and VAD model in parallel
         let kickoff_started = Instant::now();
         // An empty selection has nothing to load; the check below says so.
         let selected_model = get_settings(app).selected_model;
@@ -619,6 +561,7 @@ impl ShortcutAction for TranscribeAction {
         set_tray_state(app, TrayIconState::Recording);
         let tray_elapsed = tray_started.elapsed();
 
+        // Get the microphone mode to determine audio feedback timing
         let plan_started = Instant::now();
         let settings = get_settings(app);
         let is_always_on = settings.always_on_microphone;
@@ -627,6 +570,9 @@ impl ShortcutAction for TranscribeAction {
             .state::<Arc<ModelManager>>()
             .get_model_info(&settings.selected_model);
 
+        // Use the app-facing model capability as the single pre-recording source
+        // for live streaming decisions. Unknown support is represented as false
+        // until the model registry is updated by discovery or runtime load.
         let model_supports_streaming = selected_model_info
             .as_ref()
             .map(|m| m.supports_streaming)
@@ -652,6 +598,7 @@ impl ShortcutAction for TranscribeAction {
 
         // Sizing the overlay follows the same advertised capability. A model that
         // doesn't stream (or whose capability is not known yet) gets the compact
+        // pill instead of an oversized transparent live window.
         let overlay_started = Instant::now();
         match settings.overlay_style {
             OverlayStyle::Live if model_supports_streaming => utils::show_streaming_overlay(app),
@@ -671,7 +618,7 @@ impl ShortcutAction for TranscribeAction {
 
         let mut recording_error: Option<anyhow::Error> = None;
         let recording_start_time = Instant::now();
-        match rm.try_start_recording(&binding_id_local, vad_policy) {
+        match rm.try_start_recording(&binding_id, vad_policy) {
             Ok(readiness) => {
                 debug!(
                     "Recording request accepted in {:?}; waiting for first microphone samples",

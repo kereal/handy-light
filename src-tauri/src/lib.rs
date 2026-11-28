@@ -109,65 +109,6 @@ fn build_console_filter() -> env_filter::Filter {
     builder.build()
 }
 
-/// Build the main settings window (Webview window labeled "main").
-///
-/// Created once at startup and re-created on demand on Windows whenever the
-/// user closes it — closing destroys the WebView2 instance so it stops
-/// holding memory while the app keeps running from the tray (see the
-/// `CloseRequested` handler). On macOS/Linux the window is only ever hidden,
-/// so it is built exactly once at startup and reused.
-fn create_main_window(app: &AppHandle) -> Result<tauri::WebviewWindow, tauri::Error> {
-    let mut win_builder =
-        tauri::WebviewWindowBuilder::new(app, "main", tauri::WebviewUrl::App("/".into()))
-            .title("Handy")
-            .inner_size(680.0, 570.0)
-            .min_inner_size(680.0, 570.0)
-            .resizable(true)
-            .maximizable(true)
-            .visible(false);
-
-    if let Some(data_dir) = portable::data_dir() {
-        win_builder = win_builder.data_directory(data_dir.join("webview"));
-    }
-
-    let window = win_builder.build()?;
-
-    // Disable WebView2 browser accelerators (F5, F6, Ctrl+F, F12, ...).
-    // A settings window has no use for them, and pressing F6 while
-    // recording a shortcut was reported to turn the whole window white
-    // (cjpais/Handy#1940), likely by triggering WebView2 focus cycling.
-    // DevTools stays enabled; only the F12 accelerator is lost.
-    #[cfg(target_os = "windows")]
-    {
-        let _ = window.with_webview(|webview| unsafe {
-            use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Settings3;
-            use windows::core::Interface;
-
-            let result = webview
-                .controller()
-                .CoreWebView2()
-                .and_then(|core| core.Settings())
-                .and_then(|settings| settings.cast::<ICoreWebView2Settings3>())
-                .and_then(|settings| settings.SetAreBrowserAcceleratorKeysEnabled(false));
-
-            if let Err(error) = result {
-                log::warn!("Failed to disable WebView2 browser accelerators: {error}");
-            }
-        });
-    }
-
-    // Apply the persisted appearance theme to the native title bar before the
-    // window is shown, so it matches the in-app palette without a flash of the
-    // wrong theme. Re-applied on every recreate; see `apply_window_theme`.
-    #[cfg(any(target_os = "windows", target_os = "macos"))]
-    {
-        let theme = get_settings(app).theme;
-        shortcut::apply_window_theme(app, theme);
-    }
-
-    Ok(window)
-}
-
 fn show_main_window(app: &AppHandle) {
     if let Some(main_window) = app.get_webview_window("main") {
         if let Err(e) = main_window.unminimize() {
@@ -188,36 +129,11 @@ fn show_main_window(app: &AppHandle) {
         return;
     }
 
-    // On Windows the main window is destroyed on close to free WebView2
-    // memory; recreate it here when the user reopens the app from the tray
-    // or a single-instance relaunch. On macOS/Linux the window only hides
-    // (see the CloseRequested handler), so it already exists and the branch
-    // above is taken — this path is effectively desktop-Windows-only.
-    #[cfg(target_os = "windows")]
-    {
-        match create_main_window(app) {
-            Ok(window) => {
-                if let Err(e) = window.show() {
-                    log::error!("Failed to show recreated webview window: {}", e);
-                }
-                if let Err(e) = window.set_focus() {
-                    log::error!("Failed to focus recreated webview window: {}", e);
-                }
-            }
-            Err(e) => {
-                log::error!("Failed to recreate main window: {}", e);
-            }
-        }
-    }
-
-    #[cfg(not(target_os = "windows"))]
-    {
-        let webview_labels = app.webview_windows().keys().cloned().collect::<Vec<_>>();
-        log::error!(
-            "Main window not found. Webview labels: {:?}",
-            webview_labels
-        );
-    }
+    let webview_labels = app.webview_windows().keys().cloned().collect::<Vec<_>>();
+    log::error!(
+        "Main window not found. Webview labels: {:?}",
+        webview_labels
+    );
 }
 
 /// Choose the macOS activation policy the process *launches* with.
@@ -892,9 +808,6 @@ pub fn run(cli_args: CliArgs) {
             commands::transcription::get_model_load_status,
             commands::transcription::get_language_status,
             commands::transcription::unload_model_manually,
-            commands::transcription::change_transcription_backend_setting,
-            commands::transcription::change_websocket_proxy_url_setting,
-            commands::transcription::set_websocket_proxy_token_setting,
             commands::history::get_history_entries,
             commands::history::toggle_history_entry_saved,
             commands::history::get_audio_file_path,
@@ -1162,6 +1075,13 @@ pub fn run(cli_args: CliArgs) {
 
             let mut settings = get_settings(app.handle());
 
+            // Apply the persisted appearance theme to the native title bar before
+            // the window is shown, so it matches the in-app palette without a flash
+            // of the wrong theme. See `apply_window_theme` for what this does per
+            // platform.
+            #[cfg(any(target_os = "windows", target_os = "macos"))]
+            shortcut::apply_window_theme(app.handle(), settings.theme);
+
             // CLI --debug flag overrides debug_mode and log level (runtime-only, not persisted)
             if cli_args.debug {
                 settings.debug_mode = true;
@@ -1235,38 +1155,24 @@ pub fn run(cli_args: CliArgs) {
         })
         .on_window_event(|window, event| match event {
             tauri::WindowEvent::CloseRequested { api, .. } => {
-                // On Windows, let the window close (and the WebView2 instance
-                // be destroyed) so it releases its memory while the app keeps
-                // running from the tray. show_main_window recreates it on
-                // demand. On macOS/Linux the window is only hidden and reused
-                // — recreating a webview there is costlier and the app's
-                // Dock/taskbar reentry differs.
-                #[cfg(target_os = "windows")]
-                {
-                    // Allow the close to proceed; do not prevent it.
-                    let _ = api; // silence unused on non-windows
-                }
-                #[cfg(not(target_os = "windows"))]
-                {
-                    api.prevent_close();
-                    let _res = window.hide();
+                api.prevent_close();
+                let _res = window.hide();
 
-                    #[cfg(target_os = "macos")]
-                    {
-                        let settings = get_settings(window.app_handle());
-                        let tray_visible = settings.show_tray_icon
-                            && !window.app_handle().state::<CliArgs>().no_tray;
-                        if tray_visible {
-                            // Tray is available: hide the dock icon, app lives in the tray
-                            let res = window
-                                .app_handle()
-                                .set_activation_policy(tauri::ActivationPolicy::Accessory);
-                            if let Err(e) = res {
-                                log::error!("Failed to set activation policy: {}", e);
-                            }
+                #[cfg(target_os = "macos")]
+                {
+                    let settings = get_settings(window.app_handle());
+                    let tray_visible =
+                        settings.show_tray_icon && !window.app_handle().state::<CliArgs>().no_tray;
+                    if tray_visible {
+                        // Tray is available: hide the dock icon, app lives in the tray
+                        let res = window
+                            .app_handle()
+                            .set_activation_policy(tauri::ActivationPolicy::Accessory);
+                        if let Err(e) = res {
+                            log::error!("Failed to set activation policy: {}", e);
                         }
-                        // No tray: keep the dock icon visible so the user can reopen
                     }
+                    // No tray: keep the dock icon visible so the user can reopen
                 }
             }
             tauri::WindowEvent::ThemeChanged(theme) => {
@@ -1303,32 +1209,6 @@ pub fn run(cli_args: CliArgs) {
                 tray::recreate_tray_icon(app);
             }
             show_main_window(app);
-        }
-        // On Windows the main window is destroyed on close (freeing
-        // WebView2 memory). When that was the last window, Tauri would
-        // otherwise exit the app; keep it alive so the tray icon and
-        // global shortcuts keep working. A programmatic exit (tray
-        // "Quit" -> `app.exit(0)`) carries `code = Some(_)` and must be
-        // allowed through so the user can actually quit.
-        #[cfg(target_os = "windows")]
-        tauri::RunEvent::ExitRequested { api, code, .. } => {
-            if code.is_none() {
-                let s = get_settings(app);
-                let no_tray = app
-                    .try_state::<CliArgs>()
-                    .map(|c| c.no_tray)
-                    .unwrap_or(true);
-                if s.show_tray_icon && !no_tray {
-                    log::debug!(
-                        "ExitRequested (last window closed) - keeping Handy alive for tray + shortcuts"
-                    );
-                    api.prevent_exit();
-                } else {
-                    log::debug!("ExitRequested (last window closed, no tray) - exiting");
-                }
-            } else {
-                log::debug!("ExitRequested (code={:?}) - exiting", code);
-            }
         }
         // No transcription teardown on exit: transcribe.cpp runs only in the
         // worker process, which exits by itself as soon as this process's end

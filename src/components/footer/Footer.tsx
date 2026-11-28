@@ -41,7 +41,7 @@ const Footer: React.FC<FooterProps> = ({ onShowHistory }) => {
             <UpdateChecker />
             <span>•</span>
             {/* eslint-disable-next-line i18next/no-literal-string */}
-            <span>v{version}</span>
+            <span>v{version} • kereal&apos;s mod</span>
           </div>
           <NoticeChip />
         </div>

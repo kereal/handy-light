@@ -43,235 +43,6 @@ pub mod policy;
 pub use job::ChunkControl;
 
 const STREAM_PERF_LOG_INTERVAL: Duration = Duration::from_secs(5);
-/// Resolve the bundled Silero VAD model path. The same ONNX file ships with
-/// Handy and is also loaded by the audio recorder via `AudioManager`.
-fn silero_vad_model_path(app_handle: &AppHandle) -> Result<std::path::PathBuf> {
-    app_handle
-        .path()
-        .resolve(
-            "resources/models/silero_vad_v4.onnx",
-            tauri::path::BaseDirectory::Resource,
-        )
-        .map_err(|e| anyhow::anyhow!("Failed to resolve Silero VAD model path: {}", e))
-}
-
-/// Transcribe audio through the transcribe-cpp [`EngineSupervisor`], splitting
-/// at VAD-detected silences when the audio exceeds the model's `max_audio_ms`
-/// window.
-///
-/// `transcribe-cpp` itself does not auto-chunk: it logs a warning and emits
-/// degraded output when the input is longer than the model was trained for
-/// (GigaAM GGUF: ~25s; many other ASR models have similar 20-30s windows).
-/// We split into back-to-back speech segments using SileroVad + SmoothedVad
-/// (same prefill/hangover/onset as the rest of Handy's offline VAD pipeline)
-/// and feed each segment to the engine's worker via
-/// [`EngineSupervisor::transcribe`]. The text outputs are joined with
-/// single-space separators.
-///
-/// Returns `Ok(None)` when the audio fits inside `max_audio_secs` — the caller
-/// then does its normal single-shot `engine.transcribe` call (preserving
-/// `Cancelled` handling). Otherwise returns the joined text plus
-/// `detected_language`, taken from the first chunk with a non-`None`
-/// `Transcript.language` (LID via whisper-style audio detection is the only
-/// way to get it from `transcribe-cpp`); the outer dispatch consumes it the
-/// same way it consumes the unchunked path's `Transcript.language`.
-fn transcribe_cpp_with_chunking(
-    app_handle: &AppHandle,
-    engine: &EngineSupervisor,
-    audio: &[f32],
-    run_options: &RunOptions,
-    max_audio_secs: f32,
-) -> Result<Option<(String, Option<String>)>, EngineError> {
-    let audio_secs = audio.len() as f32 / CTC_SAMPLE_RATE as f32;
-    debug!(
-        "transcribe-cpp: {:.1}s audio, model max window {:.1}s",
-        audio_secs, max_audio_secs
-    );
-
-    // Use 60% of the model's advertised max window as the actual chunk cap.
-    // The library's max_audio_ms is the *hard* limit (anything larger degrades
-    // sharply — see GigaAM 25s benchmarks), but pushing right up to it leaves
-    // no headroom for the model to align long-range context. Empirically a
-    // chunk near the limit produces worse output than a smaller one: 20-24s
-    // GigaAM chunks yielded gibberish like "таное" / "вообще машнаое" where
-    // 12-15s chunks on the same audio gave clean phrases. 60% is a safe,
-    // model-agnostic default; if the resulting cap is below `MIN_CHUNK_SECS`
-    // (e.g. some arch advertises a 6s window), fall back to MIN_CHUNK_SECS so
-    // chunking still produces something usable.
-    const SAFE_CHUNK_RATIO: f32 = 0.6;
-    const MIN_CHUNK_SECS: f32 = 4.0;
-    let chunk_cap_secs = (max_audio_secs * SAFE_CHUNK_RATIO).max(MIN_CHUNK_SECS);
-    if audio_secs <= max_audio_secs {
-        debug!("transcribe-cpp: within max window, single run");
-        return Ok(None);
-    }
-
-    // Long path: VAD-chunk into segments <= max_audio_secs.
-    let vad_path = silero_vad_model_path(app_handle)
-        .map_err(|e| EngineError::Failed(e.to_string()))?;
-    let silero = SileroVad::new(&vad_path, 0.3).map_err(|e| {
-        EngineError::Failed(format!(
-            "Failed to load Silero VAD from {:?}: {}",
-            vad_path, e
-        ))
-    })?;
-    // Hangover of 30 frames (~900 ms) absorbs short intra-word silences that
-    // would otherwise chop "phrases" into individual words. Onset of 2 frames
-    // matches Handy's offline VAD pipeline so onsets don't drift between
-    // live and batch paths.
-    let mut vad = transcribe_rs::vad::SmoothedVad::new(Box::new(silero), 15, 30, 2);
-    let frame_size = vad.frame_size();
-
-    let max_chunk_samples = (chunk_cap_secs * CTC_SAMPLE_RATE as f32) as usize;
-    let smart_search_samples = (3.0_f32 * CTC_SAMPLE_RATE as f32) as usize;
-    // Chunks shorter than this are too short for GigaAM to produce meaningful
-    // output (it expects full words; a 0.5 s chunk is usually a single syllable
-    // and yields garbage). When a speech run ends shorter than this, we carry
-    // it forward and merge with the next speech run instead of emitting it.
-    let min_chunk_samples = (MIN_CHUNK_SECS * CTC_SAMPLE_RATE as f32) as usize;
-
-    let mut chunks: Vec<(usize, usize)> = Vec::new();
-    let mut in_speech = false;
-    let mut speech_start: Option<usize> = None;
-    // If the previous speech run ended shorter than `min_chunk_samples`,
-    // remember its start so the next speech run continues the same chunk
-    // rather than starting a fresh one. Flushed at emit time.
-    let mut pending_start: Option<usize> = None;
-
-    for (frame_idx, frame) in audio.chunks(frame_size).enumerate() {
-        if frame.len() < frame_size {
-            break;
-        }
-        let sample_pos = frame_idx * frame_size;
-        let is_speech = vad.is_speech(frame).map_err(|e| {
-            EngineError::Failed(format!("Silero VAD inference failed: {}", e))
-        })?;
-
-        if is_speech {
-            if !in_speech {
-                in_speech = true;
-                // Continue a pending short chunk if any, else start fresh.
-                speech_start = pending_start.take().or(Some(sample_pos));
-            }
-            let speech_len = sample_pos + frame_size - speech_start.unwrap();
-            if speech_len >= max_chunk_samples {
-                let chunk_end = sample_pos + frame_size;
-                let search_start = chunk_end
-                    .saturating_sub(smart_search_samples)
-                    .max(speech_start.unwrap());
-                let split_at =
-                    find_lowest_energy_split(&audio[search_start..chunk_end], frame_size)
-                        .map(|off| search_start + off)
-                        .unwrap_or(chunk_end);
-                chunks.push((speech_start.unwrap(), split_at));
-                speech_start = Some(split_at);
-                pending_start = None;
-            }
-        } else if in_speech {
-            let chunk_start = speech_start.unwrap();
-            let chunk_end = sample_pos;
-            if chunk_end - chunk_start >= min_chunk_samples {
-                chunks.push((chunk_start, chunk_end));
-                pending_start = None;
-            } else {
-                // Too short — carry forward into the next speech run.
-                pending_start = Some(chunk_start);
-            }
-            in_speech = false;
-            speech_start = None;
-        }
-    }
-    // Flush whatever's in flight. If we ended mid-speech, emit the active
-    // run regardless of length (audio is over). If we ended in silence with
-    // a pending short carry-forward, drop it — emitting a sub-`min_chunk_samples`
-    // final fragment at EOS is no better than skipping it.
-    if in_speech {
-        if let Some(start) = speech_start {
-            chunks.push((start, audio.len()));
-        }
-    }
-
-    if chunks.is_empty() {
-        return Ok(Some((String::new(), None)));
-    }
-
-    info!(
-        "transcribe-cpp: {:.1}s audio → {} VAD chunks (cap {:.1}s, model max {:.1}s)",
-        audio_secs,
-        chunks.len(),
-        chunk_cap_secs,
-        max_audio_secs
-    );
-    let mut merged = String::new();
-    let mut detected_language: Option<String> = None;
-    for (i, (start, end)) in chunks.iter().enumerate() {
-        let chunk = &audio[*start..*end];
-        let chunk_secs = chunk.len() as f32 / CTC_SAMPLE_RATE as f32;
-        debug!(
-            "transcribe-cpp chunk {}/{}: offset={:.2}s duration={:.2}s",
-            i + 1,
-            chunks.len(),
-            *start as f32 / CTC_SAMPLE_RATE as f32,
-            chunk_secs
-        );
-        let result = engine
-            .transcribe(chunk.to_vec(), run_options.clone())
-            .map_err(|e| match e {
-                EngineError::Cancelled => e,
-                EngineError::Failed(msg) => EngineError::Failed(format!(
-                    "transcribe-cpp chunk {}/{} failed at offset {:.2}s: {}",
-                    i + 1,
-                    chunks.len(),
-                    *start as f32 / CTC_SAMPLE_RATE as f32,
-                    msg
-                )),
-            })?;
-        if detected_language.is_none() {
-            detected_language = result.language.clone();
-        }
-        let text = result.text.trim();
-        if !text.is_empty() {
-            if !merged.is_empty() {
-                merged.push(' ');
-            }
-            merged.push_str(text);
-        }
-    }
-
-    info!(
-        "transcribe-cpp chunked transcription complete: {:.1}s audio → {} chars",
-        audio_secs,
-        merged.chars().count()
-    );
-    Ok(Some((merged, detected_language)))
-}
-
-/// Within `samples`, find the lowest-energy frame (RMS) and return its
-/// end-sample offset (i.e. the index one past the frame's last sample).
-/// Returns `None` if `samples` is shorter than one frame.
-fn find_lowest_energy_split(samples: &[f32], frame_size: usize) -> Option<usize> {
-    if samples.len() < frame_size {
-        return None;
-    }
-    let mut best_offset = samples.len();
-    let mut best_rms = f32::MAX;
-    let mut offset = 0;
-    while offset + frame_size <= samples.len() {
-        let frame = &samples[offset..offset + frame_size];
-        let rms = (frame.iter().map(|s| s * s).sum::<f32>() / frame.len() as f32).sqrt();
-        if rms < best_rms {
-            best_rms = rms;
-            best_offset = offset + frame_size;
-        }
-        offset += frame_size;
-    }
-    Some(best_offset)
-}
-
-/// Sample rate GigaAM expects; matches the recorder output and the headless WAV
-/// loader. Also used as the universal 16 kHz assumption when chunking audio for
-/// transcribe-cpp models (all current GGUF architectures expect 16 kHz mono f32).
-const CTC_SAMPLE_RATE: u32 = 16_000;
 
 pub(crate) fn panic_payload_message(payload: &(dyn std::any::Any + Send)) -> String {
     if let Some(message) = payload.downcast_ref::<&str>() {
@@ -538,6 +309,9 @@ impl TranscriptionManager {
             let handle = thread::spawn(move || {
                 debug!("Idle watcher thread started");
                 while !shutdown_signal.load(Ordering::Relaxed) {
+                    thread::sleep(Duration::from_secs(10)); // Check every 10 seconds
+
+                    // Check shutdown signal again after sleep
                     if shutdown_signal.load(Ordering::Relaxed) {
                         break;
                     }
@@ -567,6 +341,7 @@ impl TranscriptionManager {
                         let now_ms = TranscriptionManager::now_ms();
                         let idle_ms = now_ms.saturating_sub(last);
                         let limit_ms = limit_seconds * 1000;
+
                         if idle_ms > limit_ms {
                             // idle -> unload
                             if manager_cloned.is_model_loaded() {
@@ -591,10 +366,6 @@ impl TranscriptionManager {
                             }
                         }
                     }
-                    // Cap the poll rate so the watcher doesn't spin at 100% CPU
-                    // between idle-unload checks. 1s granularity is plenty for
-                    // idle detection (unload timeout is typically minutes).
-                    std::thread::sleep(Duration::from_secs(1));
                 }
                 debug!("Idle watcher thread shutting down gracefully");
             });

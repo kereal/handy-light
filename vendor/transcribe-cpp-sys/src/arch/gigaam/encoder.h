@@ -28,7 +28,8 @@ struct EncoderDumps {
     // equivalent shape (1, T_enc, d_model). This is what the RNN-T /
     // CTC head consumes for decode and what the reference dumps as
     // `rnnt.encoded`. final_out (post-transpose) is what gets compared
-    // against the reference `enc.out` dump.
+    // against the reference `enc.out` dump; it is built only when debug
+    // dumps are enabled (null otherwise).
     ggml_tensor *              rnnt_encoded   = nullptr;
     int                        mid_block_idx  = -1;
     int                        last_block_idx = -1;
@@ -40,6 +41,7 @@ struct EncoderDumps {
 
 struct EncoderBuild {
     ggml_tensor * mel_in = nullptr;
+    // Graph root: `enc.out` when debug dumps are enabled, else `rnnt.encoded`.
     ggml_tensor * out    = nullptr;
 
     // Variable-length offline batch masks. All null for single-shot and
@@ -62,6 +64,12 @@ struct EncoderBuild {
     ggml_tensor * conv_pad_mask_in      = nullptr;
     ggml_tensor * pre_encode_mask_s1_in = nullptr;  // after conv0 relu
     ggml_tensor * pre_encode_mask_s2_in = nullptr;  // after conv2 relu
+
+    // Zapformer odd-length tail masks (non-null only when T_orig is not
+    // divisible by max downsampling factor).
+    ggml_tensor * zap_valid_mask_in = nullptr;  // [1, T_pad, 1] f32: 1 real / 0 pad
+    ggml_tensor * zap_attn_mask_in  = nullptr;  // [T_pad, 1, 1, 1] f32: 0 real / -INF pad
+    int           zap_T_orig        = 0;
 
     EncoderDumps  dumps{};
     ggml_cgraph * graph = nullptr;
