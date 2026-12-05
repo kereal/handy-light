@@ -29,10 +29,10 @@ use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, CreateFontW, CreateSolidBrush, DeleteObject, DrawTextW, Ellipse, EndPaint,
-    FillRect, FrameRect, GetDC, GetMonitorInfoW, GetStockObject, GetTextExtentPoint32W,
-    InvalidateRect, MonitorFromWindow, ReleaseDC, SelectObject, SetBkMode, SetTextColor,
-    CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, DRAW_TEXT_FORMAT,
-    DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, FF_DONTCARE, FW_NORMAL, HDC, HGDIOBJ, MONITORINFO,
+    FillRect, GetDC, GetMonitorInfoW, GetStockObject, GetTextExtentPoint32W, InvalidateRect,
+    MonitorFromWindow, ReleaseDC, SelectObject, SetBkMode, SetTextColor, CLEARTYPE_QUALITY,
+    CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, DRAW_TEXT_FORMAT, DT_NOPREFIX,
+    DT_SINGLELINE, DT_VCENTER, FF_DONTCARE, FW_NORMAL, HDC, HGDIOBJ, MONITORINFO,
     MONITOR_DEFAULTTONEAREST, NULL_PEN, OUT_DEFAULT_PRECIS, PAINTSTRUCT, TRANSPARENT,
 };
 use windows::Win32::System::SystemInformation::GetTickCount;
@@ -84,7 +84,6 @@ const fn colorref(r: u8, g: u8, b: u8) -> COLORREF {
 }
 
 const BG_COLOR: COLORREF = colorref(24, 24, 27);
-const BORDER_COLOR: COLORREF = colorref(60, 60, 66);
 // Status dot: red while the mic is capturing audio, orange once the pill
 // switches to "Transcribing…"/"Processing…" (audio is being worked on). A
 // notice is red as well, but steady — it reports a failure, not a live state.
@@ -600,7 +599,6 @@ unsafe fn paint(hdc: HDC, hwnd: HWND) {
     let dot_color = colorref(r, g, b);
 
     let bg_brush = CreateSolidBrush(BG_COLOR);
-    let border_brush = CreateSolidBrush(BORDER_COLOR);
     let dot_brush = CreateSolidBrush(dot_color);
 
     // Select objects into the DC (SelectObject returns the previous HGDIOBJ).
@@ -608,9 +606,8 @@ unsafe fn paint(hdc: HDC, hwnd: HWND) {
     let _ = SetBkMode(hdc, TRANSPARENT);
     let old_txt = SetTextColor(hdc, TEXT_COLOR);
 
-    // Card background, then its 1px border.
+    // Card background.
     let _ = FillRect(hdc, &rc as *const RECT, bg_brush);
-    let _ = FrameRect(hdc, &rc as *const RECT, border_brush);
 
     // Status dot — NULL_PEN so Ellipse draws a filled circle.
     let null_pen: HGDIOBJ = GetStockObject(NULL_PEN);
@@ -647,6 +644,5 @@ unsafe fn paint(hdc: HDC, hwnd: HWND) {
     let _ = SetTextColor(hdc, old_txt);
     let _ = DeleteObject(font.into());
     let _ = DeleteObject(bg_brush.into());
-    let _ = DeleteObject(border_brush.into());
     let _ = DeleteObject(dot_brush.into());
 }
