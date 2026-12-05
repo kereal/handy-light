@@ -18,6 +18,8 @@ history; the current fork delta is listed under "Current fork delta".
 4. **Windows x86_64 cross-build recipe** in `BUILD.md` (WSL + `cargo xwin`),
    plus `scripts/build-windows-portable.sh` which packs a portable tarball
    with only the `x64` + `haswell` CPU ISA DLLs.
+5. **Native Windows overlay + WebView unload on Windows** — see "Native
+   Windows overlay" below.
 
 Upstream v0.10.2 already enables the `vulkan` GPU feature for Windows x86_64
 and Linux, so no manifest change is needed for the GPU backend.
@@ -143,7 +145,53 @@ build metadata stripped).
 
 ---
 
-## ~~Older cycles (history only)~~
+## Native Windows overlay
+
+**Files:** `src-tauri/src/native_overlay.rs` (Windows only), the Windows
+branches of `src-tauri/src/overlay.rs`, `src-tauri/src/lib.rs`
+(`create_main_window`, `show_main_window`, `CloseRequested`,
+`ExitRequested`)
+
+**Why:** Upstream v0.10.2 draws the recording overlay as a Tauri WebView
+window (`recording_overlay`) built at boot and kept hidden. Two costs on
+Windows, where the fork is used:
+
+- The overlay keeps a second WebView2/Edge renderer process resident at all
+  times, just to show a "● Recording…" pill for the few seconds a dictation
+  lasts. Users who never open Settings pay for it the whole session.
+- Closing the settings window only hides it, so the main WebView2 instance
+  stays in memory while the app sits in the tray.
+
+`native_overlay.rs` draws the same pill with plain GDI on a topmost, click-
+through tool window, created on show and destroyed on hide (a dedicated
+thread owns the window and its message pump), and shows dictation notices in
+the same pill: the localized `errors.*Title` string through
+`NoticeCode::tray_title`, a steady red dot, and a width measured from the
+text. Session states keep the pulsing dot — red while recording, orange
+while transcribing/processing. Geometry (padding, dot, offsets) mirrors the
+WebView overlay's Windows values, scaled by the window's DPI.
+
+`overlay.rs` keeps the upstream WebView path for macOS/Linux; on Windows
+`create_recording_overlay` is a no-op, so the overlay webview is never
+created at all, and `emit_levels` / `emit_recording_ready` no-op (there is
+no webview to receive them). The Live streaming panel is Windows-unavailable
+(`should_use_streaming_overlay` returns false), so a streaming model shows
+the compact pill instead of an invisible live-text window.
+
+**Files:** also `src-tauri/src/lib.rs` — on Windows the main window is
+destroyed on close (freeing its WebView2 instance) and recreated by
+`show_main_window` when the user reopens it from the tray;
+`ExitRequested` then keeps the process alive for the tray icon and global
+shortcuts (a tray "Quit" passes a `code` and is allowed through).
+
+**Cargo:** the `windows` crate gains `Win32_UI_HiDpi` (per-window DPI scale)
+and `Win32_System_SystemInformation` (`GetTickCount`, the dot's animation
+clock).
+
+**Fallback:** with no overlay at all the pill never appears, but dictation
+and the notices still work (they also surface in the footer and tray headline).
+
+---
 
 These entries described the old dual-engine fork (ONNX `transcribe-rs` for
 Parakeet/Moonshine/SenseVoice/GigaAM-v3/Canary/Cohere, the WebSocket proxy
@@ -154,8 +202,9 @@ reset those fork features were dropped instead of carried forward:
 - ~~Drop dead dependencies (`rdev`, `tungstenite`)~~ — `rdev` is back as an
   upstream dependency (v0.10.2 uses it); `tungstenite` is gone with the WS
   proxy.
-- ~~Native Windows overlay / brightness pulse~~ — dropped; upstream's
-  WebView overlay + `place_windows_overlay` is used instead.
+- ~~Native Windows overlay / brightness pulse~~ — **restored** on top of
+  upstream v0.10.2 (see "Native Windows overlay" above); the native pill now
+  also shows dictation notices and sizes itself to the text.
 - ~~WebSocket proxy backend~~ — deleted (`src-tauri/src/managers/
   ws_transcription.rs`, `src/components/settings/TranscriptionBackend.tsx`,
   related settings and commands).
