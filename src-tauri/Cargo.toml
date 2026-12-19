@@ -1,6 +1,6 @@
 [package]
 name = "handy"
-version = "0.10.3"
+version = "0.10.3+kereal.1"
 description = "Handy"
 authors = ["cjpais"]
 edition = "2021"
@@ -122,8 +122,10 @@ windows = { version = "0.61.3", features = [
   "Win32_System_Memory",
   "Win32_System_Threading",
   "Win32_System_Variant",
+  "Win32_System_SystemInformation",
   "Win32_Foundation",
   "Win32_Graphics_Gdi",
+  "Win32_UI_HiDpi",
   "Win32_UI_WindowsAndMessaging",
 ] }
 winreg = "0.55"
@@ -208,6 +210,13 @@ transcribe-cpp = { version = "0.6.0", default-features = false, features = [
 [patch.crates-io]
 tao = { git = "https://github.com/cjpais/tao", rev = "c3bee28c1d446d95f08c95c3b6f8d4bde052b876" }
 tao-macros = { git = "https://github.com/cjpais/tao", rev = "c3bee28c1d446d95f08c95c3b6f8d4bde052b876" }
+# kereal: the transcribe-cpp-sys vendor was dropped for 0.6.0. Both reasons
+# are upstream now: GigaAM v4 (Zapformer encoder, transcribe.cpp#279) and the
+# `-mavxvnni` clang-cl fix in ggml-cpu. The only remaining fork gap is the
+# advapi32 link for the Windows dynamic-backends CPU-brand probe (upstream
+# still only fixes the static-consumer path); if the Windows cross-build
+# fails with unresolved `RegOpenKeyExA`, re-vendor 0.6.0 and re-apply it to
+# ggml/src/CMakeLists.txt.
 
 [dev-dependencies]
 tempfile = "3"

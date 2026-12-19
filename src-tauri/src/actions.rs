@@ -204,7 +204,9 @@ where
 }
 
 fn should_use_streaming_overlay(style: OverlayStyle, is_streaming: bool) -> bool {
-    style == OverlayStyle::Live && is_streaming
+    // Windows draws the compact native pill: there is no live-text panel to
+    // stream into, so the working state is shown in the pill instead.
+    !cfg!(target_os = "windows") && style == OverlayStyle::Live && is_streaming
 }
 
 /// What became of a transcription's post-processing.
@@ -1299,6 +1301,12 @@ mod tests {
 
     #[test]
     fn live_overlay_uses_streaming_states_only_for_streaming_models() {
+        if cfg!(target_os = "windows") {
+            // Windows has no live-text overlay: the compact native pill shows
+            // the working state instead.
+            assert!(!should_use_streaming_overlay(OverlayStyle::Live, true));
+            return;
+        }
         assert!(should_use_streaming_overlay(OverlayStyle::Live, true));
         assert!(!should_use_streaming_overlay(OverlayStyle::Live, false));
         assert!(!should_use_streaming_overlay(OverlayStyle::Minimal, true));
