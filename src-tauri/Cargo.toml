@@ -210,13 +210,19 @@ transcribe-cpp = { version = "0.6.0", default-features = false, features = [
 [patch.crates-io]
 tao = { git = "https://github.com/cjpais/tao", rev = "c3bee28c1d446d95f08c95c3b6f8d4bde052b876" }
 tao-macros = { git = "https://github.com/cjpais/tao", rev = "c3bee28c1d446d95f08c95c3b6f8d4bde052b876" }
-# kereal: the transcribe-cpp-sys vendor was dropped for 0.6.0. Both reasons
-# are upstream now: GigaAM v4 (Zapformer encoder, transcribe.cpp#279) and the
-# `-mavxvnni` clang-cl fix in ggml-cpu. The only remaining fork gap is the
-# advapi32 link for the Windows dynamic-backends CPU-brand probe (upstream
-# still only fixes the static-consumer path); if the Windows cross-build
-# fails with unresolved `RegOpenKeyExA`, re-vendor 0.6.0 and re-apply it to
-# ggml/src/CMakeLists.txt.
+# kereal mod: transcribe-cpp-sys 0.6.0 is vendored for two Windows
+# cross-build fixes upstream still misses in the clang-cl/MSVC path (cargo
+# xwin builds with clang-cl):
+#   1. `-mavxvnni` in the MSVC/GGML_AVX_VNNI branch of ggml-cpu — upstream
+#      only appends it in the non-MSVC branch, so clang-cl defines
+#      `__AVXVNNI__` but compiles `sgemm.cpp` without the arch flag and
+#      rejects `_mm256_dpbusd_avx_epi32`.
+#   2. `advapi32` linkage for the Windows-registry CPU-brand probe in
+#      ggml-cpu.cpp — upstream only fixes the static-consumer path, not the
+#      dynamic-backends MODULE libs nor ggml-base.
+# GigaAM v4 (Zapformer) is upstream in 0.6.0 — no fork port needed.
+# Drop the vendor when upstream carries both fixes; see BUILD.md.
+transcribe-cpp-sys = { path = "../vendor/transcribe-cpp-sys", version = "=0.6.0" }
 
 [dev-dependencies]
 tempfile = "3"

@@ -137,12 +137,12 @@ CARGO_BUILD_JOBS=2 NUM_JOBS=2 \
   generator emits a ~216 MB `mul_mm.comp.cpp` (4.2M lines) that the clang
   frontend cannot compile within ~6 GB of RAM; the machine has 15 GB, so the
   Vulkan build fits — but keep the jobs caps anyway.
-- Since v0.10.3 the fork builds `transcribe-cpp` 0.6.0 straight from crates.io
-  (no vendor). Upstream 0.6.0 carries GigaAM v4 (Zapformer) and the
-  `-mavxvnni` clang-cl/MSVC fix. The one fork gap left is `advapi32` for the
-  dynamic-backends CPU-brand probe (upstream only fixes the static-consumer
-  path): if the cross-build fails with unresolved `RegOpenKeyExA`, re-vendor
-  `transcribe-cpp-sys` 0.6.0 and re-apply it to `ggml/src/CMakeLists.txt`.
+- `transcribe-cpp` 0.6.0 is used via a vendored `transcribe-cpp-sys` 0.6.0
+  carrying two Windows cross-build fixes upstream misses in the
+  clang-cl/MSVC path (`-mavxvnni` for the `ggml-cpu` alderlake target, and
+  `advapi32` for the dynamic-backends CPU-brand probe) — see the
+  `[patch.crates-io]` comment in `src-tauri/Cargo.toml`. GigaAM v4 is
+  upstream in 0.6.0, so no fork model port is needed.
 
 Output: `src-tauri/target/x86_64-pc-windows-msvc/release/handy.exe` with the
 `ggml*.dll` / `transcribe.dll` runtime libraries next to it.

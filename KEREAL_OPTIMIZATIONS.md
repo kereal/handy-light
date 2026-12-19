@@ -8,12 +8,10 @@ history; the current fork delta is listed under "Current fork delta".
 
 ## Current fork delta (v0.10.3+kereal.1)
 
-1. **`transcribe-cpp` 0.6.0 from crates.io — vendor dropped** — upstream 0.6.0
-   now carries GigaAM v4 (Zapformer encoder) and the `-mavxvnni` clang-cl/MSVC
-   fix, so the 0.4.2 vendor is gone. The only remaining fork gap is `advapi32`
-   for the Windows dynamic-backends CPU-brand probe (upstream still only fixes
-   the static-consumer path); re-vendor 0.6.0 to re-apply if the cross-build
-   fails with unresolved `RegOpenKeyExA`.
+1. **Vendored `transcribe-cpp-sys` 0.6.0** — see "Vendored transcribe-cpp-sys"
+   below. GigaAM v4 (Zapformer) is now upstream in 0.6.0, so the vendor only
+   carries the two Windows clang-cl/MSVC CMake fixes (`-mavxvnni` in ggml-cpu
+   and `advapi32` for the dynamic-backends CPU-brand probe).
 2. **Version suffix `+kereal.1`** in `package.json`, `src-tauri/Cargo.toml`,
    `src-tauri/tauri.conf.json` (SemVer build metadata; compares equal to the
    upstream base so the updater does not advertise upstream as newer).
@@ -29,51 +27,62 @@ and Linux, so no manifest change is needed for the GPU backend.
 
 ---
 
-## ~~Vendored `transcribe-cpp-sys`~~
+## Vendored `transcribe-cpp-sys`
 
-~~**Files:** `vendor/transcribe-cpp-sys/`, `[patch.crates-io]` in
-`src-tauri/Cargo.toml`~~
+**Files:** `vendor/transcribe-cpp-sys/`, `[patch.crates-io]` in
+`src-tauri/Cargo.toml`
 
-~~**Why:** three changes that are not in the 0.4.2 crates.io release.~~
+**Why:** two Windows cross-build fixes that are not in the 0.6.0 crates.io
+release for the clang-cl/MSVC path (cargo xwin).
 
-~~Dropped for v0.10.3: upstream `transcribe-cpp` 0.6.0 now ships GigaAM v4
-(Zapformer) and the `-mavxvnni` clang-cl fix. The `advapi32` dynamic-backends
-link is still fork-only; see the current-delta note above.
+- **`-mavxvnni` for `ggml-cpu` alderlake** — upstream appends `-mavxvnni`
+  only in the non-MSVC branch; the MSVC/GGML_AVX_VNNI branch still defines
+  `__AVXVNNI__` without the arch flag, so clang-cl rejects
+  `_mm256_dpbusd_avx_epi32` in `sgemm.cpp`. Patch in
+  `ggml/src/ggml-cpu/CMakeLists.txt`.
+- **`advapi32` for the dynamic-backends CPU-brand probe** — upstream only
+  fixes the static-consumer path (`cmake/transcribe-install.cmake`), not the
+  MODULE libs nor `ggml-base`. Patch in `ggml/src/CMakeLists.txt`.
+- GigaAM v4 (Zapformer, transcribe.cpp#279) is **upstream in 0.6.0** — the
+  0.4.2-era port and vendored `convert-gigaam-v4.py` are not carried.
 
-### GigaAM v4 (Zapformer encoder)
+~~### GigaAM v4 (Zapformer encoder)~~
 
-Upstream `transcribe-cpp-sys` 0.4.2 supports only the GigaAM v3 Conformer
+~~Upstream `transcribe-cpp-sys` 0.4.2 supports only the GigaAM v3 Conformer
 encoder. GigaAM v4 (ai-sage, ru+en, e2e RNN-T) replaces the encoder with a
 Zapformer (4/11/4 layers, staged downsampling, causal frontend, RoPE). The
 Rust wrapper `transcribe-cpp 0.4.2` is arch-agnostic, so only the C++ sources
-change.
+change.~~
 
-The port is the standalone prototype from 70sh1/transcribe.cpp:
+~~The port is the standalone prototype from 70sh1/transcribe.cpp:~~
 
-- commit `4d860cd81b0b4cf89973d14e6a42d8891ca47f81`
-- discussion: handy-computer/transcribe.cpp#279
+~~- commit `4d860cd81b0b4cf89973d14e6a42d8891ca47f81`~~
+~~- discussion: handy-computer/transcribe.cpp#279~~
 
-It touches 8 files: `src/arch/gigaam/{encoder.cpp,encoder.h,model.cpp,
+~~It touches 8 files: `src/arch/gigaam/{encoder.cpp,encoder.h,model.cpp,
 weights.cpp,weights.h}`, `src/transcribe-meta.{cpp,h}` and adds
-`scripts/convert-gigaam-v4.py`.
+`scripts/convert-gigaam-v4.py`.~~
 
-Author-verified against PyTorch: encoder max abs error 0.00057, cosine
+~~Author-verified against PyTorch: encoder max abs error 0.00057, cosine
 similarity 1.000000, character-identical output on 6 RU/EN clips; tested on
-CPU and Metal.
+CPU and Metal.~~
 
-**Verified in this fork on Windows x64** (portable build, `handy.exe
--f sample.wav --model gigaam-v4-e2e-rnnt-Q8_0`):
+~~**Verified in this fork on Windows x64** (portable build, `handy.exe
+-f sample.wav --model gigaam-v4-e2e-rnnt-Q8_0`):~~
 
-| device | backend | load | 4.5 s clip | text |
+~~| device | backend | load | 4.5 s clip | text |
 |---|---|---|---|---|
-| CPU (`--device-index 1`) | CPU | 1.37 s | 0.61 s (7.4x RT) | «Важно различать глаголы и дополнения.» |
-| Vulkan (`--device-index 0`) | Vulkan0 | 23.7 s | 3.11 s (1.5x RT) | identical |
+~~| CPU (`--device-index 1`) | CPU | 1.37 s | 0.61 s (7.4x RT) | «Важно различать глаголы и дополнения.» |
+~~| Vulkan (`--device-index 0`) | Vulkan0 | 23.7 s | 3.11 s (1.5x RT) | identical |~~
 
-Zapformer needs no new ggml-vulkan shader — the existing conv/matmul/softmax/
+~~Zapformer needs no new ggml-vulkan shader — the existing conv/matmul/softmax/
 norm/swiglu/rope set covers it. CPU stays the faster path on this machine
 (the integrated GPU loses to the CPU on these small batch shapes and pays a
 large model-upload cost), so leave the accelerator on Auto unless a discrete
-GPU is in play.
+GPU is in play.~~
+
+~~Now upstream in `transcribe-cpp-sys` 0.6.0 (transcribe.cpp#279); re-verify on
+Windows once the 0.10.3+kereal.1 build is out.
 
 ### Using the model
 
@@ -128,12 +137,12 @@ symbols.
 ```bash
 git rm -r vendor/transcribe-cpp-sys
 # remove the transcribe-cpp-sys line from [patch.crates-io] in
-# src-tauri/Cargo.toml and let cargo resolve the crates.io 0.4.2 again
+# src-tauri/Cargo.toml and let cargo resolve the crates.io 0.6.0 again
 ```
 
-Do that when upstream transcribe-cpp-sys ships Zapformer (watch
-handy-computer/transcribe.cpp#279) — keep the two CMake fixes vendored
-until upstream carries them.
+Do that when upstream transcribe-cpp-sys carries the `-mavxvnni` clang-cl fix
+in its MSVC/`GGML_AVX_VNNI` branch and the `advapi32` link for the
+dynamic-backends path.
 
 ---
 

@@ -28,8 +28,7 @@ fi
 
 # Filter: keep only x64 (baseline) + haswell (Haswell+ AVX2/BMI2).
 # Add/remove ISA names here as needed; the full list of shipped variants lives
-# in ggml's ggml/src/ggml-cpu/CMakeLists.txt (from transcribe-cpp-sys on
-# crates.io).
+# in ggml's ggml/src/ggml-cpu/CMakeLists.txt (in the vendored transcribe-cpp-sys).
 KEEP_CPU_DLLS=(
   "ggml-cpu-x64.dll"
   "ggml-cpu-haswell.dll"
