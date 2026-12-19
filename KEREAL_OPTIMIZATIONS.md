@@ -168,7 +168,8 @@ branches of `src-tauri/src/overlay.rs`, `src-tauri/src/lib.rs`
 (`create_main_window`, `show_main_window`, `CloseRequested`,
 `ExitRequested`)
 
-**Why:** Upstream v0.10.2 draws the recording overlay as a Tauri WebView
+**Why:** Upstream (v0.10.2, still unchanged in v0.10.3) draws the recording
+overlay as a Tauri WebView
 window (`recording_overlay`) built at boot and kept hidden. Two costs on
 Windows, where the fork is used:
 

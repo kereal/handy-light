@@ -131,6 +131,16 @@ ln -sfn /usr/include/spirv ~/.cache/vulkansdk-win/spirv-inc/spirv
 
 **Build (production binary with the frontend embedded):**
 
+First rebuild the frontend — `dist/` is gitignored and the release build
+embeds whatever is there, so a stale `dist/` silently ships the old UI:
+
+```bash
+bun install
+bun run build
+```
+
+Then cross-compile:
+
 ```bash
 cd src-tauri
 CARGO_BUILD_JOBS=2 NUM_JOBS=2 \
@@ -140,6 +150,10 @@ CARGO_BUILD_JOBS=2 NUM_JOBS=2 \
     --target x86_64-pc-windows-msvc \
     --features tauri/custom-protocol
 ```
+
+After the relink, confirm the fresh UI made it in (the asset hash must be in
+the exe): `strings handy.exe | grep <hash-from-bun-output>` — the `main-*.js`
+name from the frontend build appears verbatim in the binary.
 
 - `--features tauri/custom-protocol` is **mandatory**: without it Tauri
   compiles in dev mode and the WebView tries to load `http://localhost:1420`
