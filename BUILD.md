@@ -116,6 +116,18 @@ Handy's Windows binary is cross-compiled from this WSL environment with
 - System `glslc` (SPIR-V compiler) and CMake's SPIR-V headers — the
   `vulkan-shaders-gen` helper builds with the host (Linux) compiler, so no
   Windows-side `glslc` and no Wine are needed.
+- A clean SPIRV include dir for the cross-target build (see the
+  `GGML_VULKAN_SPIRV_INCLUDE_DIR` flag below): the system `SPIRV-Headers`
+  config puts the host `/usr/include` into the ggml-vulkan include path,
+  which makes clang-cl resolve `<stdint.h>` to the host glibc header and
+  fail with `bits/libc-header-start.h' file not found`. Pointing the target
+  at `~/.cache/vulkansdk-win/spirv-inc/` (a symlink to `/usr/include/spirv`)
+  keeps the shader headers reachable without leaking `/usr/include`:
+
+```bash
+mkdir -p ~/.cache/vulkansdk-win/spirv-inc
+ln -sfn /usr/include/spirv ~/.cache/vulkansdk-win/spirv-inc/spirv
+```
 
 **Build (production binary with the frontend embedded):**
 
@@ -123,7 +135,7 @@ Handy's Windows binary is cross-compiled from this WSL environment with
 cd src-tauri
 CARGO_BUILD_JOBS=2 NUM_JOBS=2 \
   PATH="$HOME/.local/bin:$PATH" \
-  TRANSCRIBE_CMAKE_ARGS="-DVulkan_INCLUDE_DIR=$HOME/.cache/vulkansdk-win/include -DVulkan_LIBRARY=$HOME/.cache/vulkansdk-win/lib-x64/vulkan-1.lib -DVulkan_GLSLC_EXECUTABLE=/usr/bin/glslc" \
+  TRANSCRIBE_CMAKE_ARGS="-DVulkan_INCLUDE_DIR=$HOME/.cache/vulkansdk-win/include -DVulkan_LIBRARY=$HOME/.cache/vulkansdk-win/lib-x64/vulkan-1.lib -DVulkan_GLSLC_EXECUTABLE=/usr/bin/glslc -DGGML_VULKAN_SPIRV_INCLUDE_DIR=$HOME/.cache/vulkansdk-win/spirv-inc" \
   cargo xwin build --release \
     --target x86_64-pc-windows-msvc \
     --features tauri/custom-protocol
